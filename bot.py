@@ -40,7 +40,7 @@ NAMES = [("afsona family","Afsona Family"),("афсона фэмили","Afsona 
  ("sarqyt","Sarqyt"),("саркыт","Sarqyt"),("wok point","Wok Point"),("вок поинт","Wok Point"),("taksim","Taksim Fast Food"),
  ("таксим","Taksim Fast Food"),("friday","Friday"),("фрайдей","Friday"),("traveler","Traveler's Coffee"),("тревел","Traveler's Coffee"),
  ("nan ","NAN Cakes&Bakes"),("нан кейк","NAN Cakes&Bakes")]
-NUMS = {"один":1,"одного":1,"двоих":2,"двое":2,"двух":2,"вдвоем":2,"еки":2,"екеу":2,"трое":3,"троих":3,"уш":3,"ушеу":3,
+NUMS = {"один":1,"одного":1,"двоих":2,"двое":2,"двух":2,"вдвоем":2,"еки":2,"екы":2,"екеу":2,"трое":3,"троих":3,"уш":3,"ушеу":3,
         "четверо":4,"четверых":4,"торт адам":4,"пятеро":5,"пятерых":5,"бес адам":5,"шестеро":6,"алты":6}
 
 def parse(text):
@@ -79,12 +79,17 @@ def line(i): return f"• {i['name']} — {money(i['price_kzt'])}"
 def total(items): return sum(i["price_kzt"]*q for i, q in items)
 def listing(items): return "\n".join(f"• {i['name']} ×{q} — {money(i['price_kzt']*q)}" for i, q in items)
 
+def match(i, kw):
+    if kw.startswith("паст"):
+        return bool(re.search("паста|фетучини|равиол|лазань|спагетти", norm(i["name"])))
+    return kw in norm(i["name"])
+
 def build_set(name, people, budget, spicy, kw=None):
     pool = [i for i in MENU if i["restaurant"] == name and i["category"] in MAINS and i["price_kzt"] >= 1200
             and not (spicy is False and i["spiciness"] == "острое")]
     if kw:
-        hit = [i for i in pool if kw in norm(i["name"])]
-        pool = hit or pool
+        hit = [i for i in pool if match(i, kw)]
+        pool = hit if kw.startswith("паст") else (hit or pool)
     if not pool: return None
     share = budget / people if budget else (10000 if kw else 5000)
     fit = sorted((i for i in pool if i["price_kzt"] <= share), key=lambda i: -i["price_kzt"])
@@ -280,16 +285,18 @@ def handle(user, text):
             if alt: s.update(restaurant=alt["restaurant"], cart=[(alt, p.get("people", 1))], state="offer")
             return f"{where} блюда «{LABEL.get(root, root)}» я не нашёл.{tail}"
         p["kw"] = root
+    if not dish and has(t, "паст", "фетучини", "равиол", "лазань", "спагетти"):
+        dish = next((w for w in ("фетучини","равиол","лазань","спагетти") if w in t), "паста")
     if dish:
         root = norm(dish)
-        rows = [i for i in MENU if root in norm(i["name"] + " " + i["description"])
+        rows = [i for i in MENU if (match(i, root) if root.startswith("паст") else root in norm(i["name"] + " " + i["description"]))
                 and (not p.get("rest") or i["restaurant"] == p["rest"])]
         if not rows:
             MISSED.append(text); s["state"] = "idle"
             return f"Блюда «{dish}…» {'в ' + p['rest'] if p.get('rest') else 'в меню группы'} я не нашёл. Какую кухню предложить и на сколько человек?"
         if "cuisine" not in p and "rest" not in p:
             mains = [i for i in rows if i["category"] in MAINS] or rows
-            p["rest"] = mains[0]["restaurant"]
+            p["rest"] = "Traveler's Coffee" if root.startswith("паст") else mains[0]["restaurant"]
         p["kw"] = root
     if "people" in p and not 1 <= p["people"] <= 50:
         return "Я могу подобрать заказ на 1–50 человек. Сколько вас?"
