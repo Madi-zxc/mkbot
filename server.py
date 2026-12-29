@@ -12,8 +12,12 @@ def send_whatsapp(to, text):
     req = urllib.request.Request(f"https://graph.facebook.com/{E('WA_API_VERSION','v23.0')}/{E('WA_PHONE_ID')}/messages",
         data=json.dumps({"messaging_product":"whatsapp","to":to,"type":"text","text":{"body":text}}).encode(),
         headers={"Authorization":f"Bearer {E('WA_TOKEN')}","Content-Type":"application/json"})
-    try: urllib.request.urlopen(req, timeout=15)
-    except Exception as e: print("WhatsApp error:", e)
+    try:
+        urllib.request.urlopen(req, timeout=15)
+        print("WhatsApp: ответ отправлен на ..." + to[-4:], flush=True)
+    except Exception as e:
+        detail = e.read().decode(errors="replace") if hasattr(e, "read") else ""
+        print("WhatsApp error:", e, detail, flush=True)
 
 def answer(user, text):
     with LOCK:
@@ -65,7 +69,10 @@ class H(BaseHTTPRequestHandler):
             self.out("ok")
             for entry in data.get("entry", []):
                 for ch in entry.get("changes", []):
+                    for st in ch.get("value", {}).get("statuses", []):
+                        print("WhatsApp статус:", st.get("status"), st.get("errors", ""), flush=True)
                     for m in ch.get("value", {}).get("messages", []):
+                        print("WhatsApp: входящее, тип", m.get("type"), flush=True)
                         if m.get("id") in SEEN: continue
                         SEEN.add(m.get("id"))
                         text = m.get("text", {}).get("body")
