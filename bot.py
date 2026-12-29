@@ -152,7 +152,7 @@ def parse_time(t):
     m = re.search(r"через\s+(\d+)?\s*(час|мин)", t)
     if m: return now + timedelta(minutes=int(m.group(1) or 1) * (60 if m.group(2) == "час" else 1))
     if has(t, "как можно", "сейчас", "побыстр", "тезирек", "казир"): return now
-    m = re.search(r"(?<!\d)([01]?\d|2[0-3])(?:[:.](\d\d))?(?!\d)", t)
+    m = re.search(r"(?<!\d)([01]?\d|2[0-3])(?:[:. -](\d\d))?(?!\d)", t)
     if m and int(m.group(2) or 0) < 60:
         return now.replace(hour=int(m.group(1)), minute=int(m.group(2) or 0), second=0, microsecond=0)
 
