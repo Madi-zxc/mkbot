@@ -1,5 +1,5 @@
 """Веб-чат, webhook WhatsApp Cloud API и панель оператора. Только стандартная библиотека."""
-import json, os, html, hmac, hashlib, uuid, urllib.request
+import json, os, html, hmac, hashlib, uuid, base64, urllib.request
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 from threading import Lock
@@ -21,6 +21,18 @@ def send_whatsapp(to, text):
         # тестовые номера Meta: для +7 список получателей бывает в формате 78XXXXXXXXXX
         if "131030" in detail and len(to) == 11 and to.startswith("77"):
             send_whatsapp("78" + to[1:], text)
+
+def send_vonage(to, text):
+    auth = base64.b64encode(f"{E('VONAGE_API_KEY')}:{E('VONAGE_API_SECRET')}".encode()).decode()
+    req = urllib.request.Request("https://messages-sandbox.nexmo.com/v1/messages",
+        data=json.dumps({"from":E("VONAGE_FROM","14157386102"),"to":to,"channel":"whatsapp",
+                         "message_type":"text","text":text}).encode(),
+        headers={"Authorization":"Basic "+auth,"Content-Type":"application/json","Accept":"application/json"})
+    try:
+        urllib.request.urlopen(req, timeout=15)
+        print("Vonage: ответ отправлен", flush=True)
+    except Exception as e:
+        print("Vonage error:", e, e.read().decode(errors="replace") if hasattr(e, "read") else "", flush=True)
 
 def answer(user, text):
     with LOCK:
@@ -65,6 +77,17 @@ class H(BaseHTTPRequestHandler):
         if self.path == "/chat":
             user = "web-" + str(data.get("user") or uuid.uuid4())[:40]
             return self.out(json.dumps({"reply": answer(user, str(data.get("text", "")))}, ensure_ascii=False), ctype="application/json")
+        u = urlparse(self.path)
+        if u.path == "/vonage":
+            if not E("VONAGE_WEBHOOK_KEY") or parse_qs(u.query).get("key", [""])[0] != E("VONAGE_WEBHOOK_KEY"):
+                return self.out("forbidden", 403)
+            self.out("ok")
+            mid = data.get("message_uuid")
+            if "status" in data or not data.get("from") or mid in SEEN: return
+            SEEN.add(mid)
+            sender = str(data["from"])
+            send_vonage(sender, answer(sender, data["text"]) if data.get("text") else "Пока понимаю только текст.")
+            return
         if self.path == "/webhook":
             if E("WA_APP_SECRET"):
                 sig = "sha256=" + hmac.new(E("WA_APP_SECRET").encode(), raw, hashlib.sha256).hexdigest()
