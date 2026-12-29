@@ -18,6 +18,9 @@ def send_whatsapp(to, text):
     except Exception as e:
         detail = e.read().decode(errors="replace") if hasattr(e, "read") else ""
         print("WhatsApp error:", e, detail, flush=True)
+        # тестовые номера Meta: для +7 список получателей бывает в формате 78XXXXXXXXXX
+        if "131030" in detail and len(to) == 11 and to.startswith("77"):
+            send_whatsapp("78" + to[1:], text)
 
 def answer(user, text):
     with LOCK:
