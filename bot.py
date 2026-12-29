@@ -176,12 +176,60 @@ def parse_date(t):
         except ValueError: continue
         if d >= today: return d
 
+def rests(s):
+    return list(dict.fromkeys(i["restaurant"] for i, _ in s["cart"]))
+
+STOP = {"хочу","заказать","закажи","мне","нам","еще","из","на","двоих","одного"}
+
+def mixed(s, text, t, p):
+    """Корзина из нескольких ресторанов. None, если гость об этом не просил."""
+    later = s.get("day") and s["day"] > NOW().date()
+    usable = lambda name: later or is_open(name, NOW() + timedelta(minutes=60))
+    cart, lost = [], []
+    if has(t, "разных рест", "разные рест", "нескольких рест", "эртурли", "ар турли"):
+        n, budget = p.get("people") or s.get("people") or 2, p.get("budget")
+        share = budget / n if budget else 5000
+        for name in ("AFSONA","Wok Point","Taksim Fast Food","Friday","Sarqyt","Afsona Family","NAN Cakes&Bakes"):
+            got = build_set(name, 1, share, p.get("spicy")) if len(cart) < n and usable(name) else None
+            if got: cart.append(got[0])
+        if len(cart) < min(n, 2):
+            return "Из разных ресторанов в этот бюджет сейчас не уложиться. Увеличить бюджет или выбрать один ресторан?"
+        if len(cart) < n:
+            cart = [(i, q + (n - len(cart) if k == 0 else 0)) for k, (i, q) in enumerate(cart)]
+            if budget and total(cart) > budget:
+                return "Из разных ресторанов на всех в этот бюджет не уложиться. Увеличить бюджет?"
+    else:
+        for part in re.split(r",|\+| и | мен | плюс ", norm(text)):
+            part += " "
+            found = next(((k, name) for k, name in NAMES if k in part), None)
+            if not found: continue
+            key, name = found
+            words = [w for w in re.findall(r"[а-яa-z]+", part.replace(key, " ")) if len(w) > 2 and w not in STOP]
+            if not words: continue
+            hits = [i for i in MENU if i["restaurant"] == name and all(w[:4] in norm(i["name"] + " " + i["category"]) for w in words)]
+            if not hits and words == ["торт"]:
+                # торта с таким названием нет: честно предлагаем десерт того же ресторана
+                hits = [i for i in MENU if i["restaurant"] == name and i["category"] == "Десерты"]
+                if hits and usable(name): lost.append(f"торта в {name} не нашёл, вместо него добавил десерт")
+            if not usable(name): lost.append(f"{name} сейчас закрыт или не успеет")
+            elif not hits: lost.append(f"в {name} не нашёл «{' '.join(words)}»")
+            else: cart.append((min(hits, key=lambda i: i["price_kzt"]), 1))
+        if len(cart) + len(lost) < 2: return None
+        if not cart:
+            MISSED.append(text); return "К сожалению, " + "; ".join(lost) + ". Что подобрать вместо этого?"
+    s.update(cart=cart, restaurant=cart[0][0]["restaurant"], state="offer", budget=p.get("budget"),
+             people=sum(q for _, q in cart), cuisine=None, rest=None, kw=None)
+    rows = "\n".join(f"• {i['restaurant']}: {i['name']} ×{q} — {money(i['price_kzt']*q)}" for i, q in cart)
+    miss = "\nОбратите внимание: " + "; ".join(lost) + "." if lost else ""
+    note = "\nДоставка каждого ресторана считается отдельно." if len(rests(s)) > 1 else ""
+    return f"Ваша корзина:\n{rows}\nИтого {money(total(cart))}.{miss}{note}\nОформляем? (да / отмена)"
+
 def set_time(s, when):
     earliest = NOW() + timedelta(minutes=60)
     late = when < earliest - timedelta(minutes=1)
     when = max(when, earliest)
     delivery_ok = s["mode"] == "самовывоз" or 600 <= when.hour*60 + when.minute < 1440
-    if not (is_open(s["restaurant"], when) and delivery_ok and (when.date() - NOW().date()).days <= MAX_DAYS):
+    if not (all(is_open(n, when) for n in rests(s)) and delivery_ok and (when.date() - NOW().date()).days <= MAX_DAYS):
         return "На это время заказ принять не получится: ресторан или доставка уже не работают. Назовите другое время или напишите «отмена»."
     if late:
         s["proposed"] = when
@@ -191,6 +239,19 @@ def set_time(s, when):
 
 def summary(s):
     t = total(s["cart"])
+    names = rests(s)
+    if len(names) > 1:
+        out = "Проверьте заказ:\n"
+        for n in names:
+            part = [(i, q) for i, q in s["cart"] if i["restaurant"] == n]
+            out += f"{n}:\n{listing(part)}\n"
+            if s["mode"] == "доставка":
+                free = DB["delivery"]["free_from_suburb_kzt" if s["suburb"] else "free_from_city_kzt"]
+                out += f"Доставка {n}: {'бесплатно' if total(part) >= free else 'от 600 ₸, точную цену назовёт оператор'}\n"
+            else:
+                out += f"Самовывоз: {REST[n]['branches'][0]['address']}\n"
+        if s["mode"] == "доставка": out += f"Адрес: {s['address']}\n"
+        return out + f"Блюда: {money(t)}\nВремя: {s['time']}, оплата: {s['pay']}\nПодтверждаете? (да / отмена)"
     out = f"Проверьте заказ ({s['restaurant']}):\n{listing(s['cart'])}\nБлюда: {money(t)}\n"
     if s["mode"] == "доставка":
         free = DB["delivery"]["free_from_suburb_kzt" if s["suburb"] else "free_from_city_kzt"]
@@ -261,6 +322,9 @@ def handle(user, text):
         s.update(suburb=sub, state="address")
         free = DB["delivery"]["free_from_suburb_kzt" if sub else "free_from_city_kzt"]
         gap = free - total(s["cart"])
+        if len(rests(s)) > 1:
+            s["state"] = "address"
+            return "Доставка каждого ресторана считается отдельно, условия покажу в итоге. Напишите адрес."
         return (f"До бесплатной доставки не хватает {money(gap)}. " if gap > 0 else "Доставка бесплатная. ") + "Напишите адрес."
     if st == "address":
         s.update(address=text.strip(), state="time"); return "К какому времени доставить?"
@@ -278,7 +342,7 @@ def handle(user, text):
         if not pay: return "Выберите: Kaspi, карта или наличные."
         s.update(pay=pay, state="confirm"); return summary(s)
     if st == "confirm" and yes:
-        if not is_open(s["restaurant"], NOW()) or s["when"] < NOW() + timedelta(minutes=59):
+        if not all(is_open(n, NOW()) for n in rests(s)) and s["when"].date() == NOW().date() or s["when"] < NOW() + timedelta(minutes=59):
             s["state"] = "time"; return "Выбранное время уже недоступно. Назовите новое."
         num = len(ORDERS) + 1
         ORDERS.append({"num": num, "user": user, "text": summary(s).rsplit("\n", 1)[0], "diet": s.get("diet", "")})
@@ -288,6 +352,9 @@ def handle(user, text):
         SESSIONS[user] = {"state": "idle"}
         return f"Заказ №{num} передан оператору. Он подтвердит итоговую цену. Оплата в прототипе не проводится."
     p = parse(text)
+    if st in ("idle", "offer", "people"):
+        out = mixed(s, text, t, p)
+        if out: return out
     dish = None
     simple = (yes or no or has(t, "друг", "баска")) and len(t.split()) < 3
     if st in ("idle", "offer", "people") and not simple:
