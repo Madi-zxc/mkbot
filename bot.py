@@ -119,11 +119,12 @@ def offer(s):
     if s.get("rest"): cands, why = [s["rest"]], "как вы просили"
     elif s.get("cuisine") is not None: _, cands, why = CUISINES[s["cuisine"]]
     else: cands, why = list(REST), "подходит по бюджету"
-    opened = [r for r in cands if is_open(r, now + timedelta(minutes=60))]
+    later = s.get("day") and s["day"] > now.date()
+    opened = list(cands) if later else [r for r in cands if is_open(r, now + timedelta(minutes=60))]
     if not opened:
         s["state"] = "idle"
         return "К ближайшему возможному времени эти рестораны будут закрыты:\n" + "\n".join(
-            f"• {r}: с {REST[r]['branches'][0]['opens']} до {REST[r]['branches'][0]['closes']}" for r in cands) + "\nПодобрать другую кухню?"
+            f"• {r}: с {REST[r]['branches'][0]['opens']} до {REST[r]['branches'][0]['closes']}" for r in cands) + "\nМожно оформить предзаказ: напишите, например, «на завтра», и повторите пожелание."
     n, b = s["people"], s.get("budget")
     kw = s.get("kw") or ("бешбармак" if has(norm(s.get("query", "")), "казах", "казак", "улттык") else None)
     for r in opened:
@@ -155,17 +156,37 @@ def parse_time(t):
     if m and int(m.group(2) or 0) < 60:
         return now.replace(hour=int(m.group(1)), minute=int(m.group(2) or 0), second=0, microsecond=0)
 
+MONTHS = ["янв","фев","мар","апр","мая","июн","июл","авг","сен","окт","ноя","дек"]
+MAX_DAYS = 7
+DATE_RE = (r"послезавтра|бурсигуни|завтра|ертен|сегодня|бугин|через\s+\d+\s+(?:дн|день)\w*|"
+           r"(?<![\d:.])\d{1,2}\s+(?:" + "|".join(MONTHS) + r")\w*|(?<![\d:.])\d{1,2}\.(?:0[1-9]|1[0-2])(?!\d)(?:\.\d{4})?")
+
+def parse_date(t):
+    m = re.search(DATE_RE, t)
+    if not m: return None
+    w, today = m.group(), NOW().date()
+    if w in ("послезавтра", "бурсигуни"): return today + timedelta(days=2)
+    if w in ("завтра", "ертен"): return today + timedelta(days=1)
+    if w in ("сегодня", "бугин"): return today
+    if w.startswith("через"): return today + timedelta(days=min(int(re.search(r"\d+", w).group()), 999))
+    day = int(re.match(r"\d+", w).group())
+    month = int(w.split(".")[1]) if "." in w else next(n for n, x in enumerate(MONTHS, 1) if x in w)
+    for year in (today.year, today.year + 1):
+        try: d = today.replace(year=year, month=month, day=day)
+        except ValueError: continue
+        if d >= today: return d
+
 def set_time(s, when):
     earliest = NOW() + timedelta(minutes=60)
     late = when < earliest - timedelta(minutes=1)
     when = max(when, earliest)
     delivery_ok = s["mode"] == "самовывоз" or 600 <= when.hour*60 + when.minute < 1440
-    if not (is_open(s["restaurant"], when) and delivery_ok and when.date() == NOW().date()):
+    if not (is_open(s["restaurant"], when) and delivery_ok and (when.date() - NOW().date()).days <= MAX_DAYS):
         return "На это время заказ принять не получится: ресторан или доставка уже не работают. Назовите другое время или напишите «отмена»."
     if late:
         s["proposed"] = when
-        return f"Нужно минимум 60 минут. Ближайшее время: {when:%H:%M}. Подходит? (да или другое время)"
-    s["time"], s["state"] = when.strftime("%H:%M"), "pay"
+        return f"Нужно минимум 60 минут. Ближайшее время: {when:%d.%m %H:%M}. Подходит? (да или другое время)"
+    s.update(time=when.strftime("%d.%m в %H:%M"), when=when, state="pay"); s.pop("proposed", None)
     return "Оплата: Kaspi, карта или наличные?"
 
 def summary(s):
@@ -177,6 +198,21 @@ def summary(s):
     else:
         out += f"Самовывоз: {REST[s['restaurant']]['branches'][0]['address']}\n"
     return out + f"Время: {s['time']}, оплата: {s['pay']}\nПодтверждаете? (да / отмена)"
+
+HIST = os.path.join(os.path.dirname(__file__), "history.json")
+HISTORY = json.load(open(HIST, encoding="utf-8")) if os.path.exists(HIST) else {}
+BY_ID = {i["id"]: i for i in MENU}
+
+def repeat(user, s):
+    last = HISTORY.get(user)
+    if not last:
+        return "Прошлых заказов у вас пока не нашёл. Что хотите: кухню, число людей и бюджет?"
+    cart = [(BY_ID[i], q) for i, q in last["cart"] if i in BY_ID]
+    name = last["restaurant"]
+    if not (s.get("day") and s["day"] > NOW().date()) and not is_open(name, NOW() + timedelta(minutes=60)):
+        return f"{name} сейчас не успеет принять заказ. Напишите «на завтра», затем «как в прошлый раз»."
+    s.update(restaurant=name, cart=cart, state="offer", budget=None, rest=name, people=sum(q for _, q in cart), cuisine=None)
+    return f"Ваш прошлый заказ ({name}):\n{listing(cart)}\nИтого {money(total(cart))}.\nОформляем?"
 
 def reply(user, text):
     out = handle(user, text)
@@ -196,6 +232,13 @@ def handle(user, text):
         return "Скидку и изменение правил сделать не могу, цены беру из меню. Помочь подобрать заказ под ваш бюджет?"
     if has(t, "отмена", "заново", "болдырмау", "/start"):
         SESSIONS[user] = {"state": "idle"}; return "Хорошо, начнём заново. Что хотите заказать?"
+    day = parse_date(t)
+    if day and st not in ("address", "pay"):
+        if (day - NOW().date()).days > MAX_DAYS or day < NOW().date():
+            return f"Предзаказ принимаю не дальше чем на {MAX_DAYS} дней вперёд. Назовите другую дату."
+        s["day"] = day
+    if st not in ("address",) and has(t, "как в прошлый", "как прошлый", "повтори", "откен жолгы", "кайтала"):
+        return repeat(user, s)
     if has(t, "аллерг", "орех", "молок", "молоч", "лактоз", "глютен", "без лука", "вегетар"):
         s["diet"] = text
         return ("В базе нет полного состава блюд, поэтому гарантировать безопасность я не могу. "
@@ -223,18 +266,25 @@ def handle(user, text):
         s.update(address=text.strip(), state="time"); return "К какому времени доставить?"
     if st == "time":
         if yes and s.get("proposed"): return set_time(s, s["proposed"])
-        when = parse_time(t)
-        return set_time(s, when) if when else "Напишите время, например 19:00."
+        when = parse_time(re.sub(DATE_RE, " ", t))
+        day = s.get("day")
+        if not when:
+            return f"Дата: {day:%d.%m}. Во сколько?" if day else "Напишите время, например «19:00» или «завтра в 13:00»."
+        if day and "через" not in t:
+            when = when.replace(year=day.year, month=day.month, day=day.day)
+        return set_time(s, when)
     if st == "pay":
         pay = next((v for k, v in (("kaspi","Kaspi"),("каспи","Kaspi"),("карт","карта"),("налич","наличные"),("колма","наличные")) if k in t), None)
         if not pay: return "Выберите: Kaspi, карта или наличные."
         s.update(pay=pay, state="confirm"); return summary(s)
     if st == "confirm" and yes:
-        if not is_open(s["restaurant"], NOW()) or parse_time(s["time"]) < NOW() + timedelta(minutes=59):
+        if not is_open(s["restaurant"], NOW()) or s["when"] < NOW() + timedelta(minutes=59):
             s["state"] = "time"; return "Выбранное время уже недоступно. Назовите новое."
         num = len(ORDERS) + 1
         ORDERS.append({"num": num, "user": user, "text": summary(s).rsplit("\n", 1)[0], "diet": s.get("diet", "")})
         open(LOG, "a", encoding="utf-8").write(json.dumps(ORDERS[-1], ensure_ascii=False) + "\n")
+        HISTORY[user] = {"restaurant": s["restaurant"], "cart": [(i["id"], q) for i, q in s["cart"]]}
+        json.dump(HISTORY, open(HIST, "w", encoding="utf-8"), ensure_ascii=False)
         SESSIONS[user] = {"state": "idle"}
         return f"Заказ №{num} передан оператору. Он подтвердит итоговую цену. Оплата в прототипе не проводится."
     p = parse(text)
@@ -307,4 +357,4 @@ def handle(user, text):
     if st == "offer": return "Оформляем? Ответьте «да», «другой вариант» или «отмена»."
     if has(t, "тамак", "бирдене", "поесть", "голод", "кушать", "ас ", "заказ"):
         return asks_missing(s)
-    return "Сәлеметсіз бе! Здравствуйте! Напишите, что хотите: кухню, число людей и бюджет. Например: «азиатское на двоих до 7000»."
+    return ("Можно написать «как в прошлый раз». " if user in HISTORY else "") + "Сәлеметсіз бе! Здравствуйте! Напишите, что хотите: кухню, число людей и бюджет. Например: «азиатское на двоих до 7000»."

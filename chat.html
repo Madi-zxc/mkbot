@@ -13,7 +13,8 @@ button{padding:0 18px;border:0;border-radius:8px;background:var(--bar);color:#ff
 <header>MK Family: 8 ресторанов в одном чате</header><div id="log"></div>
 <form id="f"><input id="t" placeholder="Например: азиатское на двоих до 7000" autocomplete="off" aria-label="Сообщение"><button>Отправить</button></form>
 <script>
-const user=Math.random().toString(36).slice(2);
+let user=Math.random().toString(36).slice(2);
+try{user=localStorage.getItem('uid')||user;localStorage.setItem('uid',user)}catch{}
 function add(text,me){const d=document.createElement('div');d.className='m'+(me?' me':'');d.textContent=text;log.append(d);log.scrollTop=log.scrollHeight}
 add('Сәлем! Напишите, что хотите поесть, на сколько человек и на какую сумму.');
 f.onsubmit=async e=>{e.preventDefault();const text=t.value.trim();if(!text)return;add(text,1);t.value='';
