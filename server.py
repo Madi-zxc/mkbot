@@ -32,7 +32,10 @@ class H(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(b)))
         self.end_headers(); self.wfile.write(b)
 
-    def do_GET(self):
+     def do_HEAD(self):
+        self.send_response(200)
+        self.end_headers()
+     def do_GET(self):
         u = urlparse(self.path); q = {k: v[0] for k, v in parse_qs(u.query).items()}
         if u.path == "/": return self.out(open(os.path.join(os.path.dirname(__file__), "chat.html"), encoding="utf-8").read())
         if u.path == "/webhook":
